@@ -48,7 +48,7 @@ def ready():
             # Since v2.24 only main runs workflows; provider queues are activity-only.
             need = {'workflow', 'activity'} if queue == 'main' else {'activity'}
             assert need <= {p.get('taskQueueType') for p in data.get('pollers', [])}
-        status = output(['curl', '-L', '-sS', '--max-time', '10', '-o', '/dev/null', '-w', '%{http_code}', 'https://post.yakovtsev.ru/auth'])
+        status = output(['curl', '-L', '-sS', '--max-time', '10', '--resolve', 'post.yakovtsev.ru:443:127.0.0.1', '-o', '/dev/null', '-w', '%{http_code}', 'https://post.yakovtsev.ru/auth'])  # the public name points at an external front unreachable from OVH; check the local Coolify proxy
         return status == '200'
     except Exception:
         return False
