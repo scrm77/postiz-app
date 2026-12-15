@@ -30,8 +30,9 @@ run(['docker', 'network', 'create', '--internal', 'postiz-acceptance'], stdout=s
 run(['docker', 'run', '-d', '--name', 'postiz-acceptance-db', '--network', 'postiz-acceptance',
      '--memory', '512m', '-e', 'POSTGRES_USER=stage', '-e', 'POSTGRES_PASSWORD=stage-isolated-only',
      '-e', 'POSTGRES_DB=postiz', 'postgres:14.5'], stdout=subprocess.DEVNULL)
-for _ in range(40):
-    if subprocess.run(['docker', 'exec', 'postiz-acceptance-db', 'pg_isready', '-U', 'stage'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+for _ in range(90):
+    # pg_isready can answer during initdb's temporary server, before the DB exists
+    if subprocess.run(['docker', 'exec', 'postiz-acceptance-db', 'psql', '-U', 'stage', '-d', 'postiz', '-c', 'select 1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
         break
     time.sleep(1)
 with (root / 'postiz.dump').open('rb') as dump:

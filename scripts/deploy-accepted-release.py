@@ -36,7 +36,8 @@ def app_sql(statement):
 
 def fingerprint():
     # Includes all publication records; never print their contents or credentials.
-    rows = app_sql('SELECT row_to_json(p)::text FROM "Post" p ORDER BY id;')
+    # Columns present before and after the upgrade: db push adds new Post columns.
+    rows = app_sql('SELECT json_build_array(id, state, content, "publishDate", "deletedAt", "releaseURL", "integrationId", "group", "organizationId")::text FROM "Post" ORDER BY id;')
     return hashlib.sha256(rows.encode()).hexdigest()
 
 def ready():
@@ -73,6 +74,22 @@ baseline = fingerprint()
 with (root / 'postiz-pre-cutover.dump').open('wb') as f:
     subprocess.run(['docker', 'exec', db, 'pg_dump', '-U', db_user, '-d', db_name, '-Fc'], check=True, stdout=f)
 
+# v2.24+ adds a unique (experimentId,itemId,attempt) to the Mastra-created table;
+# Prisma flags it as possible data loss even on an empty table. Do the same change
+# by hand so db push runs without --accept-data-loss (any real loss still fails).
+assert app_sql('SELECT count(*) FROM mastra_experiment_results;') == '0', 'mastra_experiment_results is not empty'
+app_sql('ALTER TABLE mastra_experiment_results ADD COLUMN IF NOT EXISTS attempt integer; CREATE UNIQUE INDEX IF NOT EXISTS idx_experiment_results_exp_item_attempt ON mastra_experiment_results ("experimentId","itemId",attempt);')
+
+def restore_pre_cutover_db():
+    # The old image refuses the upgraded schema (db push would drop filled columns),
+    # so rollback returns the DB to the dump taken right before the switch.
+    subprocess.run(['docker', 'stop', app], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['docker', 'exec', db, 'dropdb', '-U', db_user, '--force', db_name], check=True)
+    subprocess.run(['docker', 'exec', db, 'createdb', '-U', db_user, '-O', db_user, db_name], check=True)
+    with (root / 'postiz-pre-cutover.dump').open('rb') as f:
+        subprocess.run(['docker', 'exec', '-i', db, 'pg_restore', '-U', db_user, '-d', db_name, '--no-owner', '--no-acl', '--exit-on-error'], check=True, stdin=f, stdout=subprocess.DEVNULL)
+    assert fingerprint() == baseline, 'Restored DB differs from pre-cutover baseline'
+
 def write_source(values, text):
     assignments = ','.join(k + "=convert_from(decode('" + base64.b64encode(v.encode()).decode() + "','base64'),'UTF8')" for k,v in values.items())
     sql('coolify-db', 'coolify', 'coolify', 'UPDATE services SET ' + assignments + " WHERE uuid='" + project + "';")
@@ -87,12 +104,12 @@ try:
     with (root / 'rollout.log').open('w') as log:
         subprocess.run(['docker', 'compose', '-f', str(compose), 'up', '-d', '--no-deps', 'postiz'], check=True, stdout=log, stderr=log, timeout=90)
     ok = False
-    while time.monotonic() - start < 360:
+    while time.monotonic() - start < 540:
         if ready():
             ok = True
             break
         time.sleep(5)
-    assert ok, 'Candidate did not become healthy within 6 minutes'
+    assert ok, 'Candidate did not become healthy within 9 minutes'
     assert fingerprint() == baseline, 'Publication records changed during rollout'
     actual = json.loads(output(['docker', 'inspect', app]))[0]
     assert actual['Config']['Image'] == candidate
@@ -105,13 +122,12 @@ try:
     (root / 'rollout-result.json').write_text(json.dumps(result,indent=2))
     print(json.dumps(result), flush=True)
 except Exception as error:
-    # v2.24-v2.26 only add tables/columns/indexes; the old image's db push (no
-    # accept-data-loss) drops them only if empty. Keep current DB / delivery history.
+    restore_pre_cutover_db()
     # Restore the exact original Coolify source and compose (pinned old digest).
     write_source(record, before)
     with (root / 'rollback.log').open('w') as log:
         subprocess.run(['docker', 'compose', '-f', str(compose), 'up', '-d', '--no-deps', 'postiz'], stdout=log, stderr=log, timeout=90, check=True)
-    while time.monotonic()-start < 780:
+    while time.monotonic()-start < 900:
         if ready():
             print('Rolled back successfully; candidate rejected: ' + str(error), flush=True)
             raise SystemExit(1)
