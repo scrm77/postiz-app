@@ -14,6 +14,12 @@ const ALLOWED_TAGS = [
   'h3',
   'span',
   'img',
+  'em',
+  'i',
+  's',
+  'code',
+  'pre',
+  'blockquote',
 ];
 
 const ALLOWED_ATTR = [
