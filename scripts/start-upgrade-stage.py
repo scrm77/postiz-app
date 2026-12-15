@@ -4,11 +4,11 @@ import sys
 from pathlib import Path
 
 image = sys.argv[1]
-assert image.startswith('ghcr.io/scrm77/postiz-app:v2.23.0-custom-')
+assert image.startswith('ghcr.io/scrm77/postiz-app:v2.26.4-custom-')
 subprocess.run(['docker', 'pull', image], check=True)
-uploads = Path('/var/backups/postiz-upgrade-20260920/stage-uploads')
+uploads = Path('/var/backups/postiz-upgrade-20261215/stage-uploads')
 uploads.mkdir(mode=0o700, exist_ok=True)
-subprocess.run(['tar', '-xf', '/var/backups/postiz-upgrade-20260920/uploads.tar', '-C', str(uploads)], check=True)
+subprocess.run(['tar', '-xf', '/var/backups/postiz-upgrade-20261215/uploads.tar', '-C', str(uploads)], check=True)
 env = {
     'MAIN_URL': 'http://localhost:15007', 'FRONTEND_URL': 'http://localhost:15007',
     'NEXT_PUBLIC_BACKEND_URL': 'http://localhost:15007/api', 'BACKEND_INTERNAL_URL': 'http://localhost:3000',

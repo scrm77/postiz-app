@@ -11,7 +11,14 @@ function loadTs(relative, mocks = {}) {
   mod.filename = filename;
   mod.paths = Module._nodeModulePaths(path.dirname(filename));
   const original = mod.require.bind(mod);
-  mod.require = (name) => Object.hasOwn(mocks, name) ? mocks[name] : original(name);
+  mod.require = (name) => {
+    if (Object.hasOwn(mocks, name)) return mocks[name];
+    // tsconfig path alias, resolved to the real helper source
+    if (name.startsWith('@gitroom/helpers/')) {
+      return loadTs('libraries/helpers/src/' + name.slice('@gitroom/helpers/'.length) + '.ts', mocks);
+    }
+    return original(name);
+  };
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }
   }).outputText, filename);
@@ -36,7 +43,9 @@ async function main() {
   }
   const { TelegramProvider } = loadTs('libraries/nestjs-libraries/src/integrations/social/telegram.provider.ts', {
     'node-telegram-bot-api': FakeTelegramBot,
-    '@gitroom/nestjs-libraries/integrations/social.abstract': { SocialAbstract: class {} },
+    '@gitroom/nestjs-libraries/integrations/social.abstract': { SocialAbstract: class {}, BadBody: class extends Error {} },
+    '@gitroom/nestjs-libraries/services/make.secure.id': { makeSecureId: () => 'test' },
+    '@gitroom/nestjs-libraries/redis/redis.service': { ioRedis: {} },
     '@gitroom/nestjs-libraries/services/make.is': { makeId: () => 'test' },
   });
   const provider = new TelegramProvider();

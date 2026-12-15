@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 os.umask(0o077)
@@ -12,9 +13,13 @@ project = 'l4162hyamizty2n0eyj0gjxr'
 app = 'postiz-' + project
 db = 'postgres-' + project
 temporal = 'temporal-' + project
-root = Path('/var/backups/postiz-upgrade-20260920')
-candidate = 'ghcr.io/scrm77/postiz-app@sha256:bc4a20fa42f8ea02fd022cb2de8ff41c958fce49092a439330006f4e0b60d7cc'
-old_tag = 'ghcr.io/scrm77/postiz-app:tg-links'
+root = Path('/var/backups/postiz-upgrade-20261215')
+# Candidate digest from the accepted stage run, e.g. ghcr.io/scrm77/postiz-app@sha256:...
+candidate = sys.argv[1]
+assert candidate.startswith('ghcr.io/scrm77/postiz-app@sha256:')
+old_tag = 'ghcr.io/scrm77/postiz-app@sha256:bc4a20fa42f8ea02fd022cb2de8ff41c958fce49092a439330006f4e0b60d7cc'
+watchdog = Path('/usr/local/bin/postiz-watchdog.sh')
+new_watchdog = root / 'postiz-watchdog.sh'
 compose = Path('/data/coolify/services/' + project + '/docker-compose.yml')
 cron = Path('/etc/cron.d/postiz-watchdog')
 
@@ -39,7 +44,9 @@ def ready():
         output(['docker', 'exec', app, 'node', '-e', "Promise.all(['http://localhost:3000/auth/can-register','http://localhost:3002/health/status'].map(async u=>{let r=await fetch(u,{signal:AbortSignal.timeout(5000)});if(r.status!==200)throw Error('health')})).catch(()=>process.exit(1))"], stderr=subprocess.DEVNULL, timeout=15)
         for queue in ['main', 'instagram']:
             data = json.loads(output(['docker', 'exec', temporal, 'temporal', 'task-queue', 'describe', '--address', 'temporal:7233', '--task-queue', queue, '--output', 'json'], stderr=subprocess.DEVNULL, timeout=15))
-            assert {'workflow', 'activity'} <= {p.get('taskQueueType') for p in data.get('pollers', [])}
+            # Since v2.24 only main runs workflows; provider queues are activity-only.
+            need = {'workflow', 'activity'} if queue == 'main' else {'activity'}
+            assert need <= {p.get('taskQueueType') for p in data.get('pollers', [])}
         status = output(['curl', '-L', '-sS', '--max-time', '10', '-o', '/dev/null', '-w', '%{http_code}', 'https://post.yakovtsev.ru/auth'])
         return status == '200'
     except Exception:
@@ -51,8 +58,11 @@ running = json.loads(output(['docker', 'exec', temporal, 'temporal', 'workflow',
 assert not any(x.get('type', {}).get('name', '').lower().startswith('post') for x in running), 'Active publishing workflow'
 assert ready(), 'Production baseline is not healthy'
 previous = json.loads(output(['docker', 'inspect', app]))[0]
-assert previous['Image'] == 'sha256:ed8a53071133e162e6e6e729207e72594fb1d2aa76c9732b62dde61e70ee0448', 'Production changed since audit'
+assert previous['Image'] == 'sha256:bc4a20fa42f8ea02fd022cb2de8ff41c958fce49092a439330006f4e0b60d7cc', 'Production changed since audit'
 subprocess.run(['docker', 'image', 'inspect', candidate], check=True, stdout=subprocess.DEVNULL)
+assert new_watchdog.exists(), 'Updated watchdog not staged'
+subprocess.run(['sh', '-n', str(new_watchdog)], check=True)
+(root / 'postiz-watchdog.before.sh').write_bytes(watchdog.read_bytes())
 record = json.loads(sql('coolify-db', 'coolify', 'coolify', "SELECT row_to_json(t) FROM (SELECT docker_compose_raw,docker_compose FROM services WHERE uuid='" + project + "') t;"))
 (root / 'service-before.json').write_text(json.dumps(record))
 before = compose.read_text()
@@ -89,12 +99,16 @@ try:
     saved = json.loads(sql('coolify-db','coolify','coolify', "SELECT row_to_json(t) FROM (SELECT docker_compose_raw,docker_compose FROM services WHERE uuid='" + project + "') t;"))
     assert all(candidate in v for v in saved.values())
     result = {'status':'deployed', 'image':candidate, 'image_id':actual['Image'], 'seconds_to_verified':round(time.monotonic()-start), 'posts_sha256':baseline}
+    watchdog.write_bytes(new_watchdog.read_bytes())
+    watchdog.chmod(0o755)
+    result['watchdog_sha256'] = hashlib.sha256(watchdog.read_bytes()).hexdigest()
     (root / 'rollout-result.json').write_text(json.dumps(result,indent=2))
     print(json.dumps(result), flush=True)
 except Exception as error:
-    # Schema is unchanged in this release. Keep current DB / delivery history.
-    rollback = previous['Image']
-    write_source({k:v.replace(old_tag,rollback) for k,v in record.items()}, before.replace(old_tag,rollback))
+    # v2.24-v2.26 only add tables/columns/indexes; the old image's db push (no
+    # accept-data-loss) drops them only if empty. Keep current DB / delivery history.
+    # Restore the exact original Coolify source and compose (pinned old digest).
+    write_source(record, before)
     with (root / 'rollback.log').open('w') as log:
         subprocess.run(['docker', 'compose', '-f', str(compose), 'up', '-d', '--no-deps', 'postiz'], stdout=log, stderr=log, timeout=90, check=True)
     while time.monotonic()-start < 780:

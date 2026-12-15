@@ -7,7 +7,7 @@ import time
 
 os.umask(0o077)
 project = 'l4162hyamizty2n0eyj0gjxr'
-root = Path('/var/backups/postiz-upgrade-20260920')
+root = Path('/var/backups/postiz-upgrade-20261215')
 root.mkdir(mode=0o700, exist_ok=False)
 
 def run(args, **kwargs):
